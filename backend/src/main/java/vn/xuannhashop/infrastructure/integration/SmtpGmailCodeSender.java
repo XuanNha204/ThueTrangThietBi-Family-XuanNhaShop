@@ -34,6 +34,12 @@ class SmtpGmailCodeSender implements GmailCodeSender {
         send(recipient, "Mã đặt lại mật khẩu XuanNhaShop", "Mã đặt lại mật khẩu XuanNhaShop của bạn là " + code);
     }
 
+    @Override
+    public void sendOwnerApproval(String recipient, String code) {
+        send(recipient, "Mã xác minh thao tác quản trị XuanNhaShop",
+            "Mã dùng để xác minh thao tác quản trị của bạn là " + code);
+    }
+
     private void send(String recipient, String subject, String opening) {
         MimeMessagePreparator prepare = message -> {
             var helper = new org.springframework.mail.javamail.MimeMessageHelper(message, "UTF-8");

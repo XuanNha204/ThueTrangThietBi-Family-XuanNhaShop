@@ -49,8 +49,9 @@ public class AccountPasswordService {
             throw DomainException.bad("Mật khẩu hiện tại chưa đúng.");
         }
         if (current.equals(newPassword)) throw DomainException.bad("Mật khẩu mới phải khác mật khẩu hiện tại.");
-        persist(account.id(), sessionVersion, newPassword);
+        // The credential update invalidates the actor's current session. Both writes share this transaction.
         audit.record("ACCOUNT_PASSWORD_CHANGED", account.id(), "Đổi mật khẩu tài khoản.");
+        persist(account.id(), sessionVersion, newPassword);
     }
 
     public RecoveryTarget recoveryTarget(String gmail) {

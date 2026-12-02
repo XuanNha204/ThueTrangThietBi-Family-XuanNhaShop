@@ -9,6 +9,7 @@ export type GmailStage = {
   emailHint: string;
   expiresIn: number;
   resendAfter: number;
+  trustAvailable?: boolean;
 };
 
 export function GmailVerification({
@@ -21,6 +22,7 @@ export function GmailVerification({
   onVerified: (user: User) => void;
 }) {
   const [input, setInput] = useState('');
+  const [trustBrowser, setTrustBrowser] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [seconds, setSeconds] = useState({ expires: stage.expiresIn, resend: stage.resendAfter });
@@ -47,7 +49,10 @@ export function GmailVerification({
     try {
       if (action === 'verify') {
         onVerified(
-          await request<User>('/auth/otp/verify', { method: 'POST', body: { code: input } }),
+          await request<User>('/auth/otp/verify', {
+            method: 'POST',
+            body: { code: input, trustBrowser: stage.trustAvailable === true && trustBrowser },
+          }),
         );
       } else if (action === 'cancel') {
         await request('/auth/otp/cancel', { method: 'POST' });
@@ -106,6 +111,17 @@ export function GmailVerification({
             </small>
           )}
         </label>
+        {isOtp && stage.trustAvailable && (
+          <label className="checkbox-field">
+            <input
+              type="checkbox"
+              checked={trustBrowser}
+              disabled={busy}
+              onChange={(event) => setTrustBrowser(event.target.checked)}
+            />
+            <span>Tin cậy trình duyệt này trong 14 ngày. Chỉ chọn trên thiết bị cá nhân.</span>
+          </label>
+        )}
         {error && (
           <div role="alert" className="inline-error">
             {error}

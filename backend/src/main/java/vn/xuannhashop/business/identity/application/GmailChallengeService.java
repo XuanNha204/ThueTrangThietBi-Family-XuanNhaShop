@@ -37,6 +37,16 @@ public class GmailChallengeService {
         activate(challenge, "code:", code);
     }
 
+    public void sendOwnerApproval(UUID challenge, String gmail) {
+        String code = reserveCode("owner-approval-inbox:", GmailAddress.required(gmail));
+        mail.sendOwnerApproval(gmail, code);
+        activate(challenge, "owner-approval:", code);
+    }
+
+    public void verifyOwnerApproval(UUID challenge, String code) {
+        verify(challenge, "owner-approval:", code);
+    }
+
     public void sendRecovery(UUID challenge, String gmail, AccountPasswordService.RecoveryTarget target) {
         String code = reserveCode("recovery-inbox:", gmail);
         activate(challenge, recoveryScope(target), code);

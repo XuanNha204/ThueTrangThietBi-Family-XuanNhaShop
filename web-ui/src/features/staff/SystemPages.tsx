@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { passwordHint, passwordPattern } from '../../shared/password';
+import { OwnerOtpDialog, ownerOtpRequired } from './OwnerOtpDialog';
 import type { ReactNode } from 'react';
 import { Download, FileBarChart, LockKeyhole, ShieldCheck, Plus } from 'lucide-react';
 import type { Row, User } from '../../shared/types';
@@ -241,13 +242,33 @@ export function Settings() {
       />,
     );
   }
+  async function manageAccess(path: string, body: unknown, message: string, method = 'POST') {
+    const submit = () => cmd.run(path, body, message, method, ownerOtpRequired);
+    const result = await submit();
+    if (result.code === ownerOtpRequired) {
+      setModal(
+        <OwnerOtpDialog
+          onClose={() => setModal(null)}
+          onVerified={async () => {
+            const retried = await submit();
+            if (retried.code === ownerOtpRequired) {
+              throw new Error('Xác minh đã hết hiệu lực. Hãy gửi mã mới.');
+            }
+            setModal(null);
+          }}
+        />,
+      );
+    }
+    return result.ok;
+  }
+
   function changeRole(a: User & { gmail?: string }) {
     setModal(
       <FormDialog
         title={`Đổi vai trò: ${a.gmail ?? a.username}`}
         description={
           gmailOnly
-            ? 'Chủ cửa hàng cần xác minh OTP trong 5 phút gần nhất. Sau khi lưu, người được cấp quyền cần đăng nhập lại.'
+            ? 'Nếu cần xác minh OTP, hệ thống sẽ mở hộp thoại ngay tại đây. Sau khi lưu, người được cấp quyền cần đăng nhập lại.'
             : 'Quyền mới áp dụng từ yêu cầu tiếp theo.'
         }
         submitLabel="Lưu vai trò"
@@ -256,14 +277,12 @@ export function Settings() {
           { key: 'role', label: 'Vai trò mới', defaultValue: a.role, options: staffRoles },
           { key: 'reason', label: 'Lý do và căn cứ cấp quyền', type: 'textarea' },
         ]}
-        onSubmit={async (v) =>
-          (
-            await cmd.run(
-              `/accounts/${a.id}/role`,
-              { ...v, expectedRole: a.role },
-              'Đã cập nhật vai trò nhân viên.',
-            )
-          ).ok
+        onSubmit={(v) =>
+          manageAccess(
+            `/accounts/${a.id}/role`,
+            { ...v, expectedRole: a.role },
+            'Đã cập nhật vai trò nhân viên.',
+          )
         }
       />,
     );
@@ -278,15 +297,13 @@ export function Settings() {
             : `Tài khoản ${a.gmail ?? a.username} có thể đăng nhập và sử dụng quyền của vai trò hiện tại.`
         }
         onClose={() => setModal(null)}
-        onConfirm={async () =>
-          (
-            await cmd.run(
-              '/accounts/' + a.id,
-              { enabled: !a.enabled },
-              'Đã cập nhật trạng thái tài khoản.',
-              'PATCH',
-            )
-          ).ok
+        onConfirm={() =>
+          manageAccess(
+            '/accounts/' + a.id,
+            { enabled: !a.enabled },
+            'Đã cập nhật trạng thái tài khoản.',
+            'PATCH',
+          )
         }
       />,
     );

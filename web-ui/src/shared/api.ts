@@ -2,6 +2,7 @@ export class ApiError extends Error {
   constructor(
     public status: number,
     message: string,
+    public code?: string,
   ) {
     super(message);
   }
@@ -73,7 +74,11 @@ export async function request<T>(
     if (response.status === 403) clearCsrf();
     if (response.status === 401 && !path.startsWith('/auth/'))
       window.dispatchEvent(new Event('session-expired'));
-    throw new ApiError(response.status, data?.message ?? 'Không thực hiện được yêu cầu.');
+    throw new ApiError(
+      response.status,
+      data?.message ?? 'Không thực hiện được yêu cầu.',
+      data?.code,
+    );
   }
   return data as T;
 }

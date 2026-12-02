@@ -104,6 +104,8 @@ class GoogleLoginController implements AuthenticationSuccessHandler, Authenticat
             if (account == null) {
                 rememberProfile(profile, req);
                 redirect(res, "setup");
+            } else if (gmail.loginTrustedGoogle(profile, account, req, res)) {
+                redirect(res, "success");
             } else {
                 gmail.google(profile, account, null, req, res);
                 redirect(res, "otp");

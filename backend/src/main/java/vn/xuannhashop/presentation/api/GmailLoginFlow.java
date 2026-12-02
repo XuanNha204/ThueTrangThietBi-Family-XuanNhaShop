@@ -27,42 +27,51 @@ class GmailLoginFlow {
     private final GmailChallengeService codes;
     private final IdentityApplication identity;
     private final LoginSessions sessions;
+    private final TrustedBrowserCookie trustedBrowser;
 
-    GmailLoginFlow(GmailChallengeService codes, IdentityApplication identity, LoginSessions sessions) {
+    GmailLoginFlow(GmailChallengeService codes, IdentityApplication identity, LoginSessions sessions,
+                   TrustedBrowserCookie trustedBrowser) {
         this.codes = codes;
         this.identity = identity;
         this.sessions = sessions;
+        this.trustedBrowser = trustedBrowser;
     }
 
     enum Action { LOGIN, REGISTER, ENROLL, GOOGLE }
-    record Status(String stage, String emailHint, long expiresIn, long resendAfter) {}
-    record Verification(@NotBlank @Pattern(regexp = "[0-9]{6}") String code) {}
+    record Status(String stage, String emailHint, long expiresIn, long resendAfter, boolean trustAvailable) {}
+    record Verification(@NotBlank @Pattern(regexp = "[0-9]{6}") String code, boolean trustBrowser) {}
     record Enrollment(@NotBlank @Size(max = 160) String email) {}
     record Contact(String passwordHash, String name, String phone, String address) {}
     private record Pending(UUID id, Action action, UUID account, String gmail, Contact contact,
-                           IdentityApplication.GoogleProfile google, Instant deadline, Instant issuedAt, Long credentialVersion) {}
+                           IdentityApplication.GoogleProfile google, Instant deadline, Instant issuedAt, Long credentialVersion,
+                           boolean trustAvailable) {}
 
-    Status login(IdentityApplication.LoginIdentity account, String identifier,
+    Object login(IdentityApplication.LoginIdentity account, String identifier,
                  HttpServletRequest req, HttpServletResponse res) {
         var recognized = account.account();
         Instant deadline = Instant.now().plusSeconds(900);
         if (account.gmail() == null) {
             if (identity.gmailOnly()) throw DomainException.bad("Tài khoản cần có Gmail đã xác minh.");
             return begin(new Pending(UUID.randomUUID(), Action.ENROLL, recognized.id(), null, null, null, deadline, null,
-                account.credentialVersion()), req, res);
+                account.credentialVersion(), false), req, res);
         }
         if (!account.gmail().equals(identifier)) {
             throw DomainException.bad("Hãy dùng Gmail đã xác minh để đăng nhập.");
         }
+        if (identity.gmailOnly() && trustedBrowser.accepts(recognized, account.credentialVersion(), req)) {
+            cancel(req);
+            sessions.start(recognized, account.credentialVersion(), req, res);
+            return recognized;
+        }
         return begin(new Pending(UUID.randomUUID(), Action.LOGIN, recognized.id(), account.gmail(), null, null, deadline, null,
-            account.credentialVersion()), req, res);
+            account.credentialVersion(), trustAvailable(recognized)), req, res);
     }
 
     Status registration(String email, Contact contact, HttpServletRequest req, HttpServletResponse res) {
         String gmail = GmailAddress.required(email);
         identity.ensureGmailAvailable(gmail);
         return begin(new Pending(UUID.randomUUID(), Action.REGISTER, null, gmail, contact, null,
-            Instant.now().plusSeconds(900), null, null), req, res);
+            Instant.now().plusSeconds(900), null, null, trustAvailable(null)), req, res);
     }
 
     Status google(IdentityApplication.GoogleProfile profile, UserAccount account, Contact contact,
@@ -70,14 +79,29 @@ class GmailLoginFlow {
         String gmail = GmailAddress.required(profile.email());
         Long version = account == null ? null : identity.loginCredentialVersion(account.id());
         return begin(new Pending(UUID.randomUUID(), Action.GOOGLE, account == null ? null : account.id(), gmail,
-            contact, profile, Instant.now().plusSeconds(900), null, version), req, res);
+            contact, profile, Instant.now().plusSeconds(900), null, version, trustAvailable(account)), req, res);
+    }
+
+    boolean loginTrustedGoogle(IdentityApplication.GoogleProfile profile, UserAccount account,
+                               HttpServletRequest req, HttpServletResponse res) {
+        if (!trustAvailable(account)) return false;
+        var current = identity.loginIdentity(account.username());
+        if (!trustedBrowser.accepts(current.account(), current.credentialVersion(), req)) return false;
+        var linked = identity.googleAccount(profile.subject());
+        if (linked == null || !linked.id().equals(account.id())) return false;
+        sessions.start(current.account(), current.credentialVersion(), req, res);
+        return true;
+    }
+
+    private boolean trustAvailable(UserAccount account) {
+        return identity.gmailOnly() && (account == null || "CUSTOMER".equals(account.role()));
     }
 
     @GetMapping("/state")
     ResponseEntity<Status> current(HttpServletRequest req) {
         Pending pending = active(req);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(
-            pending == null ? new Status("none", "", 0, 0) : status(pending));
+            pending == null ? new Status("none", "", 0, 0, false) : status(pending));
     }
 
     @PostMapping("/enroll")
@@ -90,7 +114,7 @@ class GmailLoginFlow {
         String email = GmailAddress.required(input.email());
         identity.ensureGmailAvailable(email);
         return store(issue(new Pending(UUID.randomUUID(), pending.action(), pending.account(), email, null, null,
-            pending.deadline(), null, pending.credentialVersion())), req);
+            pending.deadline(), null, pending.credentialVersion(), false)), req);
     }
 
     @PostMapping("/resend")
@@ -124,8 +148,17 @@ class GmailLoginFlow {
                 yield identity.verifyGoogleGmail(pending.google(), pending.account(), details);
             }
         };
-        if (version == null) sessions.start(account, req, res);
-        else sessions.start(account, version, req, res);
+        if (version == null) {
+            var current = identity.loginIdentity(account.username());
+            if (!account.role().equals(current.account().role())) {
+                throw DomainException.conflict("Vai trò đã thay đổi. Hãy đăng nhập lại.");
+            }
+            version = current.credentialVersion();
+        }
+        if (input.trustBrowser() && pending.trustAvailable()) {
+            trustedBrowser.remember(account, version, req, res);
+        }
+        sessions.start(account, version, req, res);
         sessions.markOtp(req);
         return account;
     }
@@ -147,7 +180,7 @@ class GmailLoginFlow {
         if (status(pending).resendAfter() > 0) throw new DomainException(429, "Chưa đến thời điểm gửi lại mã.");
         codes.send(pending.id(), pending.gmail());
         return new Pending(pending.id(), pending.action(), pending.account(), pending.gmail(), pending.contact(),
-            pending.google(), pending.deadline(), Instant.now(), pending.credentialVersion());
+            pending.google(), pending.deadline(), Instant.now(), pending.credentialVersion(), pending.trustAvailable());
     }
 
     private Status store(Pending pending, HttpServletRequest req) {
@@ -170,11 +203,11 @@ class GmailLoginFlow {
     }
 
     private Status status(Pending pending) {
-        if (pending.issuedAt() == null) return new Status("gmail", "", 0, 0);
+        if (pending.issuedAt() == null) return new Status("gmail", "", 0, 0, false);
         long now = Instant.now().getEpochSecond();
         long sent = pending.issuedAt().getEpochSecond();
         long expires = Math.min(sent + GmailChallengeService.CODE_TTL_SECONDS, pending.deadline().getEpochSecond());
         return new Status("otp", pending.gmail().charAt(0) + "•••@gmail.com", Math.max(0, expires - now),
-            Math.max(0, sent + GmailChallengeService.RESEND_SECONDS - now));
+            Math.max(0, sent + GmailChallengeService.RESEND_SECONDS - now), pending.trustAvailable());
     }
 }

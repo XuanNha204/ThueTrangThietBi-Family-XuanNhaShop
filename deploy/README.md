@@ -45,6 +45,11 @@ The Gmail Compose overlay requires verified Gmail plus OTP for production sign-i
 Staff register as customers. The owner locates their verified Gmail in account settings and assigns a staff role with a reason. Role and account status changes require owner OTP verification within the last five minutes. Changes invalidate the affected account's old sessions. The owner role is managed operationally, and Gmail-only self-service password recovery is reserved for customer accounts.
 
 
+After proving Gmail OTP, customers can opt in to a trusted browser for 14 days. The host-only, secure cookie carries a random token, with its digest, expiry, account and credential version stored server-side. Logout ends the session. A returning customer must still complete password or previously linked Google sign-in. Password and role changes, and account locking or re-enabling, invalidate earlier trust. Staff and the owner still use OTP at every sign-in.
+
+Owners can refresh OTP in the account settings dialog when a sensitive action needs recent verification. The dedicated management OTP uses the existing five-minute expiry, resend cooldown, and attempt limit. Successful verification rotates the session ID and CSRF token before the browser retries the action.
+
+
 ## Operations
 
 Only web ports are public. DB and backend stay on private Docker networks. Use a dedicated SePay HMAC secret in `deploy/secrets/sepay_secret`; enable webhook only after configuring the receiving bank and verifying a real transaction. URL: `https://mywebapp.id.vn/api/integrations/sepay/webhook`.

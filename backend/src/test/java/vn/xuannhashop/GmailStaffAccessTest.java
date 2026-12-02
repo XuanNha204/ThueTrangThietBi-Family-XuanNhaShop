@@ -1,6 +1,7 @@
 package vn.xuannhashop;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.servlet.http.Cookie;
 import java.time.Instant;
 import java.util.Map;
 import java.util.UUID;
@@ -32,6 +33,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 class GmailStaffAccessTest {
     private static final String PASSWORD = "Example!314";
+    private static final String TRUST_COOKIE = "__Host-XUANNHA_TRUST";
     private static final String OTP_TIME = "vn.xuannhashop.presentation.api.LoginSessions.otpVerifiedAt";
     @Autowired MockMvc mvc;
     @Autowired ObjectMapper json;
@@ -52,7 +54,7 @@ class GmailStaffAccessTest {
             "name", "Nhân viên kiểm thử", "phone", "0901234567", "address", "Địa chỉ kiểm thử", "role", "OWNER"))
             .andExpect(status().isOk()).andExpect(jsonPath("$.stage").value("otp"));
         assertThat(db.queryForObject("select count(*) from user_account where login_gmail=?", Integer.class, gmail)).isZero();
-        var result = verify(customerSession, gmail).andExpect(status().isOk())
+        var result = verify(customerSession, gmail, true).andExpect(status().isOk())
             .andExpect(jsonPath("$.role").value("CUSTOMER")).andReturn();
         UUID account = UUID.fromString(json.readTree(result.getResponse().getContentAsString()).get("id").asText());
         mvc.perform(get("/api/accounts").session(customerSession)).andExpect(status().isForbidden());
@@ -61,15 +63,32 @@ class GmailStaffAccessTest {
             .andExpect(jsonPath("$[?(@.gmail == '" + gmail + "')].role").value("CUSTOMER"));
         grant(ownerSession, account, "CUSTOMER", "OWNER").andExpect(status().isBadRequest());
         ownerSession.setAttribute(OTP_TIME, Instant.now().minusSeconds(301));
+        grant(ownerSession, account, "CUSTOMER", "ACCOUNTANT").andExpect(status().isForbidden())
+            .andExpect(jsonPath("$.code").value("OWNER_OTP_REQUIRED"));
+        postAuth(customerSession, "step-up/start", Map.of()).andExpect(status().isForbidden());
+        String oldSession = ownerSession.getId();
+        postAuth(ownerSession, "step-up/start", Map.of()).andExpect(status().isOk())
+            .andExpect(jsonPath("$.expiresIn").isNumber());
+        String approval = mailbox.approvals.get(ownerGmail);
+        assertThat(approval).matches("[0-9]{6}");
+        postAuth(ownerSession, "step-up/verify", Map.of("code", "000000".equals(approval) ? "000001" : "000000"))
+            .andExpect(status().isBadRequest());
         grant(ownerSession, account, "CUSTOMER", "ACCOUNTANT").andExpect(status().isForbidden());
-        ownerSession.setAttribute(OTP_TIME, Instant.now());
+        postAuth(ownerSession, "step-up/verify", Map.of("code", approval)).andExpect(status().isNoContent());
+        assertThat(ownerSession.getId()).isNotEqualTo(oldSession);
+        postAuth(ownerSession, "step-up/verify", Map.of("code", approval)).andExpect(status().isBadRequest());
         grant(ownerSession, account, "CUSTOMER", "ACCOUNTANT").andExpect(status().isOk());
         assertThat(db.queryForObject("select customer_id from user_account where id=?", UUID.class, account)).isNotNull();
         assertThat(passwords.recoveryTarget(gmail)).isNull();
         mvc.perform(get("/api/finance/ledger").session(customerSession)).andExpect(status().isUnauthorized());
 
         allowMailAgain();
-        MockHttpSession staff = signedIn(gmail, "ACCOUNTANT");
+        MockHttpSession staff = new MockHttpSession();
+        String cookie = rememberedCookie(result);
+        login(staff, gmail, PASSWORD, trustCookie(cookie)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.stage").value("otp")).andExpect(jsonPath("$.trustAvailable").value(false));
+        var verification = verify(staff, gmail, true).andExpect(jsonPath("$.role").value("ACCOUNTANT")).andReturn();
+        assertThat(verification.getResponse().getHeaders("Set-Cookie")).noneMatch(h -> h.startsWith(TRUST_COOKIE + "="));
         mvc.perform(get("/api/finance/ledger").session(staff)).andExpect(status().isOk());
         grant(staff, account, "ACCOUNTANT", "OWNER").andExpect(status().isForbidden());
         grant(ownerSession, account, "ACCOUNTANT", "CUSTOMER").andExpect(status().isOk());
@@ -95,18 +114,73 @@ class GmailStaffAccessTest {
         assertThat(identity.verifyGoogleGmail(profile, staff, null).role()).isEqualTo("TECHNICIAN");
     }
 
+    @Test
+    void trustSurvivesLogoutButNeedsCredentialsAndExpiresOrIsRevokedByPasswordChange() throws Exception {
+        String email = address();
+        UUID account = createAccount("CUSTOMER", email);
+        var first = new MockHttpSession();
+        postAuth(first, "login", Map.of("username", email, "password", PASSWORD)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.trustAvailable").value(true));
+        var accepted = verify(first, email, true).andExpect(status().isOk()).andReturn();
+        String saved = rememberedCookie(accepted);
+        Cookie token = trustCookie(saved);
+        assertThat(saved).contains("Max-Age=1209600", "Secure", "HttpOnly", "Path=/", "SameSite=Lax")
+            .doesNotContain("Domain=");
+        assertThat(db.queryForObject("select octet_length(token_digest) from trusted_customer_browser where account_id=?",
+            Integer.class, account)).isEqualTo(32);
+        mvc.perform(post("/api/auth/logout").session(first).with(csrf()).cookie(token))
+            .andExpect(status().isNoContent());
+        mvc.perform(get("/api/auth/me").cookie(token)).andExpect(status().isUnauthorized());
+
+        login(new MockHttpSession(), email, "Incorrect!123", token).andExpect(status().isUnauthorized());
+        var returning = new MockHttpSession();
+        login(returning, email, PASSWORD, token).andExpect(status().isOk())
+            .andExpect(jsonPath("$.id").value(account.toString())).andExpect(jsonPath("$.stage").doesNotExist());
+        allowMailAgain();
+        var newBrowser = new MockHttpSession();
+        postAuth(newBrowser, "login", Map.of("username", email, "password", PASSWORD)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.stage").value("otp"));
+        var optOut = verify(newBrowser, email, false).andExpect(status().isOk()).andReturn();
+        assertThat(optOut.getResponse().getHeaders("Set-Cookie")).noneMatch(h -> h.startsWith(TRUST_COOKIE + "="));
+
+        db.update("update trusted_customer_browser set expires_at=now()-interval '1 second' where account_id=?", account);
+        allowMailAgain();
+        var expired = new MockHttpSession();
+        login(expired, email, PASSWORD, token).andExpect(jsonPath("$.stage").value("otp"));
+        Cookie fresh = trustCookie(rememberedCookie(verify(expired, email, true).andExpect(status().isOk()).andReturn()));
+        String newPassword = "Example!529";
+        postAuth(expired, "password/change", Map.of("currentPassword", PASSWORD, "newPassword", newPassword,
+            "confirmPassword", newPassword)).andExpect(status().isNoContent());
+        allowMailAgain();
+        login(new MockHttpSession(), email, newPassword, fresh).andExpect(jsonPath("$.stage").value("otp"));
+    }
+
+    private ResultActions login(MockHttpSession session, String email, String password, Cookie cookie) throws Exception {
+        return mvc.perform(post("/api/auth/login").session(session).with(csrf()).cookie(cookie)
+            .contentType("application/json").content(json.writeValueAsBytes(Map.of("username", email, "password", password))));
+    }
+
+    private String rememberedCookie(org.springframework.test.web.servlet.MvcResult result) {
+        return result.getResponse().getHeaders("Set-Cookie").stream().filter(h -> h.startsWith(TRUST_COOKIE + "="))
+            .findFirst().orElseThrow();
+    }
+
+    private Cookie trustCookie(String header) {
+        return new Cookie(TRUST_COOKIE, header.substring(TRUST_COOKIE.length() + 1, header.indexOf(';')));
+    }
+
     private MockHttpSession signedIn(String gmail, String role) throws Exception {
         var session = new MockHttpSession();
         postAuth(session, "login", Map.of("username", gmail, "password", PASSWORD))
             .andExpect(status().isOk()).andExpect(jsonPath("$.stage").value("otp"));
         mvc.perform(get("/api/auth/me").session(session)).andExpect(status().isUnauthorized());
-        verify(session, gmail).andExpect(status().isOk()).andExpect(jsonPath("$.role").value(role));
+        verify(session, gmail, false).andExpect(status().isOk()).andExpect(jsonPath("$.role").value(role));
         return session;
     }
 
-    private ResultActions verify(MockHttpSession session, String gmail) throws Exception {
+    private ResultActions verify(MockHttpSession session, String gmail, boolean trustBrowser) throws Exception {
         assertThat(mailbox.codes.get(gmail)).isNotBlank();
-        return postAuth(session, "otp/verify", Map.of("code", mailbox.codes.get(gmail)));
+        return postAuth(session, "otp/verify", Map.of("code", mailbox.codes.get(gmail), "trustBrowser", trustBrowser));
     }
 
     private ResultActions postAuth(MockHttpSession session, String path, Map<String, ?> body) throws Exception {
@@ -142,6 +216,8 @@ class GmailStaffAccessTest {
 
     static class Mailbox implements GmailCodeSender {
         final Map<String,String> codes = new ConcurrentHashMap<>();
+        final Map<String,String> approvals = new ConcurrentHashMap<>();
         @Override public void send(String recipient, String code) { codes.put(recipient, code); }
+        @Override public void sendOwnerApproval(String recipient, String code) { approvals.put(recipient, code); }
     }
 }

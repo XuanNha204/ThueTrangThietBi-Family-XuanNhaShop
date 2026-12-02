@@ -117,6 +117,7 @@ export function useCommand() {
     body?: unknown,
     success = 'Đã lưu thay đổi.',
     method = 'POST',
+    silentErrorCode?: string,
   ) {
     if (running.current) return { ok: false };
     running.current = true;
@@ -142,8 +143,9 @@ export function useCommand() {
       return { ok: true, data };
     } catch (e) {
       const error = e instanceof Error ? e.message : 'Không xử lý được yêu cầu.';
-      toast(error, 'error');
-      return { ok: false, error, status: e instanceof ApiError ? e.status : undefined };
+      const code = e instanceof ApiError ? e.code : undefined;
+      if (!code || code !== silentErrorCode) toast(error, 'error');
+      return { ok: false, error, status: e instanceof ApiError ? e.status : undefined, code };
     } finally {
       running.current = false;
       setBusy(false);

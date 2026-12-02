@@ -20,6 +20,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
+import jakarta.servlet.http.Cookie;
 import java.util.Base64;
 import java.util.Date;
 import java.util.HashMap;
@@ -202,7 +203,7 @@ class GoogleLoginTest {
 
     @Nested
     @TestPropertySource(properties = {
-        "app.gmail.enabled=true", "app.gmail.otp-key=test-key-for-combined-login-tests-only"
+        "app.gmail.enabled=true", "app.identity.gmail-only=true", "app.gmail.otp-key=test-key-for-combined-login-tests-only"
     })
     @Import({ProviderConfiguration.class, GmailLoginTest.MailFixture.class})
     class WithGmailVerification {
@@ -294,6 +295,30 @@ class GoogleLoginTest {
             unsigned(unverified);
             assertThat(mailbox.codes).doesNotContainKey(email);
             assertThat(count(email)).isZero();
+        }
+
+        @Test
+        void returningCustomerCanUseLinkedGoogleOnTrustedBrowser() throws Exception {
+            String subject = UUID.randomUUID().toString();
+            String email = inbox();
+            var first = begin(client);
+            accept(client, first, subject, email, true, first.query().get("nonce"), "/login?google=setup");
+            client.perform(post(TASK + "/complete").session(first.session()).with(csrf()).contentType("application/json")
+                .content(DETAILS)).andExpect(jsonPath("$.trustAvailable").value(true));
+            var signedUp = client.perform(post("/api/auth/otp/verify").session(first.session()).with(csrf())
+                .contentType("application/json").content(json.writeValueAsBytes(Map.of("code", code(email), "trustBrowser", true))))
+                .andExpect(status().isOk()).andReturn();
+            String name = "__Host-XUANNHA_TRUST";
+            String header = signedUp.getResponse().getHeaders("Set-Cookie").stream()
+                .filter(h -> h.startsWith(name + "=")).findFirst().orElseThrow();
+            var cookie = new Cookie(name, header.substring(name.length() + 1, header.indexOf(';')));
+            var trusted = begin(client);
+            String authorization = UUID.randomUUID().toString();
+            PROVIDER.grants.put(authorization, new Grant(subject, email, true, trusted.query().get("nonce"),
+                trusted.query().get("code_challenge")));
+            client.perform(get(CALLBACK).param("state", trusted.query().get("state")).param("code", authorization)
+                .session(trusted.session()).cookie(cookie)).andExpect(redirectedUrl("/login?google=success"));
+            client.perform(get("/api/auth/me").session(trusted.session())).andExpect(jsonPath("$.role").value("CUSTOMER"));
         }
 
         private void unsigned(Flow flow) throws Exception {

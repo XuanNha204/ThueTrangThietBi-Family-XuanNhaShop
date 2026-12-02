@@ -70,12 +70,25 @@ class LoginSessions {
         request.getSession().setAttribute(OTP_VERIFIED_AT, Instant.now());
     }
 
+    void refreshOtp(HttpServletRequest request, HttpServletResponse response) {
+        request.changeSessionId();
+        csrf.saveToken(null, request, response);
+        markOtp(request);
+    }
+
     void requireRecentOtp(HttpServletRequest request) {
         if (!identity.gmailOnly()) return;
+        if (!"OWNER".equals(identity.me().role())) throw DomainException.forbidden();
         var session = request.getSession(false);
         if (session == null || !(session.getAttribute(OTP_VERIFIED_AT) instanceof Instant verified)
                 || !verified.isAfter(Instant.now().minusSeconds(300))) {
-            throw new DomainException(403, "Hãy đăng nhập lại và xác minh OTP trước khi thay đổi quyền hoặc trạng thái tài khoản.");
+            throw new OwnerOtpRequired();
+        }
+    }
+
+    static class OwnerOtpRequired extends RuntimeException {
+        OwnerOtpRequired() {
+            super("Hãy xác minh OTP trước khi thay đổi quyền hoặc trạng thái tài khoản.");
         }
     }
 

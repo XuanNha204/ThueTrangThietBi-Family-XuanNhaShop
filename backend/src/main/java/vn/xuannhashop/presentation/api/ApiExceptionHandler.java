@@ -16,6 +16,9 @@ public class ApiExceptionHandler {
     private ResponseEntity<Map<String,Object>> response(int status,String message){return ResponseEntity.status(status).contentType(MediaType.APPLICATION_JSON).body(Map.of("message",message,"status",status));}
     @ExceptionHandler({org.springframework.web.servlet.resource.NoResourceFoundException.class,org.springframework.web.servlet.NoHandlerFoundException.class}) ResponseEntity<?> missing(){return response(404,"Không tìm thấy địa chỉ yêu cầu.");}
     @ExceptionHandler(DomainException.class) ResponseEntity<?> domain(DomainException e){return response(e.status(),e.getMessage());}
+    @ExceptionHandler(LoginSessions.OwnerOtpRequired.class) ResponseEntity<?> ownerOtp(LoginSessions.OwnerOtpRequired e) {
+        return ResponseEntity.status(403).body(Map.of("message",e.getMessage(),"status",403,"code","OWNER_OTP_REQUIRED"));
+    }
     @ExceptionHandler(AuthenticationException.class) ResponseEntity<?> auth(){return response(401,"Tên đăng nhập hoặc mật khẩu không đúng.");}
     @ExceptionHandler(DataIntegrityViolationException.class) ResponseEntity<?> integrity(){return response(409,"Dữ liệu trùng hoặc không còn phù hợp. Hãy tải lại và kiểm tra.");}
     @ExceptionHandler({CannotAcquireLockException.class,QueryTimeoutException.class}) ResponseEntity<?> locked(){return response(409,"Dữ liệu đang được xử lý bởi yêu cầu khác. Hãy kiểm tra lại trạng thái trước khi thử lại.");}
