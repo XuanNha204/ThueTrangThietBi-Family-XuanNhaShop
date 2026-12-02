@@ -32,6 +32,12 @@ Bypass cache for `/api/*`, login and private pages; use managed WAF rules availa
 
 Cloudflare zone activation, registrar nameservers and account settings require the owner's account access. DNS pointing directly to the VPS does not mean Cloudflare protection is enabled.
 
+### Turnstile on authentication forms
+
+Create a Managed widget for the public hostname. Set `TURNSTILE_SITE_KEY` in `deploy/.env`, store its secret key in `deploy/secrets/turnstile_secret` (readable by backend UID 10001 only), and append `compose.turnstile.yml` to the active `COMPOSE_FILE` list. Rebuild the backend and web images and recreate both services. Caddy already allows the Turnstile script and iframe origin.
+
+The site key is served via `/api/auth/options`. With the overlay active, password sign-in, account registration, and password reset code requests require a valid Turnstile token for the configured hostname and form action. Test these forms with the production hostname after deployment.
+
 ## Operations
 
 Only web ports are public. DB and backend stay on private Docker networks. Use a dedicated SePay HMAC secret in `deploy/secrets/sepay_secret`; enable webhook only after configuring the receiving bank and verifying a real transaction. URL: `https://mywebapp.id.vn/api/integrations/sepay/webhook`.

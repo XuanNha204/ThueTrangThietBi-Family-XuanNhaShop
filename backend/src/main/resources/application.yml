@@ -54,6 +54,10 @@ logging:
     root: INFO
     org.springframework: INFO
 app:
+  turnstile:
+    enabled: ${TURNSTILE_ENABLED:false}
+    site-key: ${TURNSTILE_SITE_KEY:}
+    hostname: ${TURNSTILE_HOSTNAME:}
   gmail:
     enabled: ${GMAIL_LOGIN_ENABLED:false}
   google:

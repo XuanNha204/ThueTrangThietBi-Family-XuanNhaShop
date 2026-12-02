@@ -18,6 +18,7 @@ import org.springframework.web.bind.annotation.*;
 import vn.xuannhashop.business.identity.application.AccountPasswordService;
 import vn.xuannhashop.business.identity.application.GmailAddress;
 import vn.xuannhashop.business.identity.application.GmailChallengeService;
+import vn.xuannhashop.business.identity.application.HumanVerification;
 import vn.xuannhashop.business.shared.DomainException;
 
 @RestController
@@ -30,17 +31,19 @@ class PasswordRecoveryController {
     private final AccountPasswordService passwords;
     private final GmailChallengeService codes;
     private final Executor worker;
+    private final HumanVerification humanVerification;
     private final LoginSessions sessions;
 
     PasswordRecoveryController(AccountPasswordService passwords, GmailChallengeService codes, LoginSessions sessions,
-                               @Qualifier("recoveryMailWorker") Executor worker) {
+                               @Qualifier("recoveryMailWorker") Executor worker, HumanVerification humanVerification) {
         this.passwords = passwords;
         this.codes = codes;
         this.sessions = sessions;
         this.worker = worker;
+        this.humanVerification = humanVerification;
     }
 
-    record Start(@NotBlank @Size(max = 160) String email) {}
+    record Start(@NotBlank @Size(max = 160) String email, String turnstileToken) {}
     record Started(int resendAfter) {}
     record Complete(@NotBlank @Pattern(regexp = "[0-9]{6}") String code,
                     @NotBlank @Size(min = 8, max = 72) String newPassword,
@@ -49,6 +52,7 @@ class PasswordRecoveryController {
 
     @PostMapping("/start")
     ResponseEntity<Started> start(@Valid @RequestBody Start input, HttpServletRequest request) {
+        humanVerification.require("password_recovery", input.turnstileToken());
         String gmail = GmailAddress.required(input.email());
         Instant now = Instant.now();
         var session = request.getSession();

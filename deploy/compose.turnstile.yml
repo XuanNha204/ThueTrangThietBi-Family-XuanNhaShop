@@ -1,0 +1,12 @@
+services:
+  backend:
+    environment:
+      TURNSTILE_ENABLED: "true"
+      TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:?Set TURNSTILE_SITE_KEY}
+      TURNSTILE_HOSTNAME: ${DOMAIN:?Set DOMAIN}
+    secrets:
+      - source: turnstile_secret
+        target: app.turnstile.secret-key
+secrets:
+  turnstile_secret:
+    file: ./secrets/turnstile_secret

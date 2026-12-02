@@ -4,8 +4,16 @@ import { Link } from 'react-router-dom';
 import { NewPasswordFields } from '../../shared/AccountPassword';
 import { request } from '../../shared/api';
 import { Button } from '../../shared/ui';
+import { Turnstile, useTurnstile } from './Turnstile';
 
-export function PasswordRecovery({ onComplete }: { onComplete: () => void }) {
+export function PasswordRecovery({
+  siteKey,
+  onComplete,
+}: {
+  siteKey?: string;
+  onComplete: () => void;
+}) {
+  const challenge = useTurnstile(siteKey);
   const [email, setEmail] = useState('');
   const [until, setUntil] = useState(0);
   const [wait, setWait] = useState(0);
@@ -24,12 +32,13 @@ export function PasswordRecovery({ onComplete }: { onComplete: () => void }) {
   }, [until]);
 
   async function send() {
+    if (challenge.needsToken) return;
     setBusy(true);
     setError('');
     try {
       const options = await request<{ resendAfter: number }>('/auth/password/recovery/start', {
         method: 'POST',
-        body: { email },
+        body: { email, turnstileToken: challenge.token },
       });
       setUntil(Date.now() + options.resendAfter * 1000);
       setWait(options.resendAfter);
@@ -37,6 +46,7 @@ export function PasswordRecovery({ onComplete }: { onComplete: () => void }) {
     } catch (failure) {
       setError((failure as Error).message);
     } finally {
+      challenge.reset();
       setBusy(false);
     }
   }
@@ -57,6 +67,15 @@ export function PasswordRecovery({ onComplete }: { onComplete: () => void }) {
       setBusy(false);
     }
   }
+
+  const widget = siteKey && (
+    <Turnstile
+      key={challenge.revision}
+      siteKey={siteKey}
+      action="password_recovery"
+      onToken={challenge.setToken}
+    />
+  );
 
   return (
     <>
@@ -116,27 +135,36 @@ export function PasswordRecovery({ onComplete }: { onComplete: () => void }) {
               {error}
             </div>
           )}
-          <Button type="submit" busy={busy}>
+          {widget}
+          <Button type="submit" busy={busy} disabled={challenge.needsToken}>
             Gửi mã đặt lại mật khẩu
           </Button>
         </form>
       )}
       {until > 0 && (
-        <div className="login-switch">
-          <button type="button" disabled={busy || wait > 0} onClick={() => void send()}>
-            {wait > 0 ? `Gửi lại mã sau ${wait} giây` : 'Gửi lại mã'}
-          </button>
-          {' · '}
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => {
-              setUntil(0);
-              setError('');
-            }}
-          >
-            Đổi địa chỉ Gmail
-          </button>
+        <div className="form-stack">
+          {wait === 0 && widget}
+          <div className="login-switch">
+            <button
+              type="button"
+              disabled={busy || wait > 0 || challenge.needsToken}
+              onClick={() => void send()}
+            >
+              {wait > 0 ? `Gửi lại mã sau ${wait} giây` : 'Gửi lại mã'}
+            </button>
+            {' · '}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                challenge.reset();
+                setUntil(0);
+                setError('');
+              }}
+            >
+              Đổi địa chỉ Gmail
+            </button>
+          </div>
         </div>
       )}
       <div className="login-switch">

@@ -11,25 +11,30 @@ import org.springframework.security.web.csrf.*;
 import org.springframework.web.bind.annotation.*;
 import vn.xuannhashop.business.identity.application.IdentityApplication;
 import vn.xuannhashop.business.identity.application.GmailAddress;
+import vn.xuannhashop.business.identity.application.HumanVerification;
 import vn.xuannhashop.business.shared.DomainException;
 @RestController
 @RequestMapping("/api/auth")
 public class AuthController {
     private final AuthenticationManager manager;private final LoginSessions sessions;private final IdentityApplication identity;private final PasswordEncoder encoder;private final boolean googleEnabled;
     private final GmailLoginFlow gmail;
+    private final HumanVerification humanVerification;
     AuthController(AuthenticationManager manager, LoginSessions sessions, IdentityApplication identity,
                    PasswordEncoder encoder, @Value("${app.google.enabled:false}") boolean googleEnabled,
-                   ObjectProvider<GmailLoginFlow> gmail) {
+                   ObjectProvider<GmailLoginFlow> gmail, HumanVerification humanVerification) {
         this.manager=manager;this.sessions=sessions;this.identity=identity;this.encoder=encoder;
         this.gmail=gmail.getIfAvailable();this.googleEnabled=googleEnabled;
+        this.humanVerification=humanVerification;
     }
-    record Login(@NotBlank @Size(max=160)String username,@NotBlank @Size(max=100)String password) {}
+    record Login(@NotBlank @Size(max=160)String username,@NotBlank @Size(max=100)String password,String turnstileToken) {}
     record Register(@Size(max=60)String username,@Size(max=160)String email,@NotBlank @Size(min=8,max=72)String password,
                     @NotBlank @Size(max=120)String name,@NotBlank @Pattern(regexp="\\+?[0-9]{8,15}")String phone,
-                    @NotBlank @Size(max=400)String address) {}
+                    @NotBlank @Size(max=400)String address,String turnstileToken) {}
     @GetMapping("/csrf") Map<String,String> token(CsrfToken token){return Map.of("token",token.getToken(),"headerName",token.getHeaderName());}
-    @GetMapping("/options") Map<String,Boolean> options(){return Map.of("google",googleEnabled,"gmail",gmail!=null);}
+    @GetMapping("/options") Map<String,Object> options(){return Map.of("google",googleEnabled,"gmail",gmail!=null,
+        "turnstileSiteKey",humanVerification.siteKey());}
     @PostMapping("/login") Object login(@RequestBody @Valid Login input,HttpServletRequest req,HttpServletResponse res){
+        humanVerification.require("login",input.turnstileToken());
         String identifier=input.username();
         if (gmail!=null && identifier.contains("@")) identifier=GmailAddress.required(identifier);
         var auth=manager.authenticate(UsernamePasswordAuthenticationToken.unauthenticated(identifier,input.password()));
@@ -43,6 +48,7 @@ public class AuthController {
         sessions.start(auth,req,res);return identity.me();
     }
     @PostMapping("/register") Object register(@RequestBody @Valid Register input,HttpServletRequest req,HttpServletResponse res){
+        humanVerification.require("register",input.turnstileToken());
         vn.xuannhashop.business.identity.application.PasswordPolicy.validate(input.password());
         String hash=encoder.encode(input.password());
         if (gmail!=null) return gmail.registration(input.email(),new GmailLoginFlow.Contact(hash,input.name(),input.phone(),input.address()),req,res);

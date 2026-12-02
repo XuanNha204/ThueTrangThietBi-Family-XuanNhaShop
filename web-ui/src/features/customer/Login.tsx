@@ -15,6 +15,7 @@ import { GoogleLoginContinuation, GoogleSignIn, takeGoogleDestination } from './
 import { GmailVerification } from './GmailVerification';
 import type { GmailStage } from './GmailVerification';
 import { PasswordRecovery } from './PasswordRecovery';
+import { Turnstile, useTurnstile } from './Turnstile';
 
 const googleErrors: Record<string, string> = {
   blocked: 'Tài khoản khách thuê đang bị khóa. Hãy liên hệ cửa hàng để được hỗ trợ.',
@@ -28,7 +29,11 @@ export function Login() {
   const { setUser } = useApp();
   const navigate = useNavigate(),
     location = useLocation();
-  const options = useQuery<{ gmail: boolean; google: boolean }>('/auth/options');
+  const options = useQuery<{ gmail: boolean; google: boolean; turnstileSiteKey?: string }>(
+    '/auth/options',
+  );
+  const siteKey = options.data?.turnstileSiteKey;
+  const challenge = useTurnstile(siteKey);
   const gmailEnabled = options.data?.gmail === true;
   const view = new URLSearchParams(location.search);
   const recovering = gmailEnabled && view.get('reset') === '1';
@@ -106,6 +111,7 @@ export function Login() {
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (challenge.needsToken) return;
     setBusy(true);
     setError('');
     const form = new FormData(e.currentTarget);
@@ -119,22 +125,34 @@ export function Login() {
             name: form.get('name'),
             phone: form.get('phone'),
             address: form.get('address'),
+            turnstileToken: challenge.token,
           },
         });
         if ('stage' in result) {
           continueVerification(result);
           return;
         }
+        if (siteKey) {
+          setMode('login');
+          setPassword('');
+          setShow(false);
+          navigate('/login', {
+            replace: true,
+            state: { ...location.state, notice: 'Tài khoản đã được tạo. Vui lòng đăng nhập.' },
+          });
+          return;
+        }
       }
       const result = await request<User | GmailStage>('/auth/login', {
         method: 'POST',
-        body: { username, password },
+        body: { username, password, turnstileToken: challenge.token },
       });
       if ('stage' in result) continueVerification(result);
       else finishLogin(result);
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      challenge.reset();
       setBusy(false);
     }
   }
@@ -165,7 +183,7 @@ export function Login() {
         <div className="login-form">
           <div className="eyebrow">XuanNhaShop</div>
           {recovering ? (
-            <PasswordRecovery onComplete={finishRecovery} />
+            <PasswordRecovery siteKey={siteKey} onComplete={finishRecovery} />
           ) : options.loading || (gmailEnabled && !stage && !pending.error) ? (
             <Loading />
           ) : options.error || (gmailEnabled && pending.error && !stageOverride) ? (
@@ -283,7 +301,15 @@ export function Login() {
                     {error}
                   </div>
                 )}
-                <Button type="submit" busy={busy}>
+                {siteKey && (
+                  <Turnstile
+                    key={challenge.revision}
+                    siteKey={siteKey}
+                    action={mode}
+                    onToken={challenge.setToken}
+                  />
+                )}
+                <Button type="submit" busy={busy} disabled={challenge.needsToken}>
                   {mode === 'login'
                     ? 'Đăng nhập'
                     : gmailEnabled
@@ -319,6 +345,7 @@ export function Login() {
                 <button
                   disabled={busy}
                   onClick={() => {
+                    challenge.reset();
                     setMode(mode === 'login' ? 'register' : 'login');
                     setLegacy(false);
                     setUsername('');
