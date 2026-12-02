@@ -25,6 +25,7 @@ public class AuthController {
         this.manager=manager;this.sessions=sessions;this.identity=identity;this.encoder=encoder;
         this.gmail=gmail.getIfAvailable();this.googleEnabled=googleEnabled;
         this.humanVerification=humanVerification;
+        if (identity.gmailOnly() && this.gmail==null) throw new IllegalStateException("Gmail-only authentication requires Gmail OTP.");
     }
     record Login(@NotBlank @Size(max=160)String username,@NotBlank @Size(max=100)String password,String turnstileToken) {}
     record Register(@Size(max=60)String username,@Size(max=160)String email,@NotBlank @Size(min=8,max=72)String password,
@@ -32,15 +33,15 @@ public class AuthController {
                     @NotBlank @Size(max=400)String address,String turnstileToken) {}
     @GetMapping("/csrf") Map<String,String> token(CsrfToken token){return Map.of("token",token.getToken(),"headerName",token.getHeaderName());}
     @GetMapping("/options") Map<String,Object> options(){return Map.of("google",googleEnabled,"gmail",gmail!=null,
-        "turnstileSiteKey",humanVerification.siteKey());}
+        "turnstileSiteKey",humanVerification.siteKey(),"gmailOnly",identity.gmailOnly());}
     @PostMapping("/login") Object login(@RequestBody @Valid Login input,HttpServletRequest req,HttpServletResponse res){
         humanVerification.require("login",input.turnstileToken());
         String identifier=input.username();
-        if (gmail!=null && identifier.contains("@")) identifier=GmailAddress.required(identifier);
+        if (identity.gmailOnly() || (gmail!=null && identifier.contains("@"))) identifier=GmailAddress.required(identifier);
         var auth=manager.authenticate(UsernamePasswordAuthenticationToken.unauthenticated(identifier,input.password()));
         var recognized=identity.loginIdentity(auth.getName());
         if (sessions.passwordVersion(auth)!=recognized.credentialVersion()) throw new BadCredentialsException("Thông tin xác thực đã thay đổi.");
-        if ("CUSTOMER".equals(recognized.account().role())) {
+        if (identity.gmailOnly() || "CUSTOMER".equals(recognized.account().role())) {
             if (gmail!=null) return gmail.login(recognized,identifier,req,res);
             if (recognized.gmail()!=null) throw new DomainException(503,"Xác minh Gmail chưa sẵn sàng. Vui lòng thử lại sau.");
         }

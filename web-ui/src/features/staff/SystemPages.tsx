@@ -203,12 +203,18 @@ export function Notifications() {
 }
 export function Settings() {
   const policy = useQuery<{ holdMinutes: number; bufferMinutes: number }>('/catalog/policy');
-  const q = useQuery<User[]>('/accounts'),
+  const options = useQuery<{ gmailOnly: boolean }>('/auth/options');
+  const gmailOnly = options.data?.gmailOnly === true;
+  const q = useQuery<(User & { gmail?: string })[]>('/accounts'),
     { user } = useApp(),
     cmd = useCommand();
   const [modal, setModal] = useState<ReactNode>(null);
+  const [search, setSearch] = useState('');
+  const accounts = q.data?.filter((a) =>
+    `${a.displayName} ${a.gmail ?? a.username}`.toLowerCase().includes(search.trim().toLowerCase()),
+  );
   const staffRoles = Object.entries(roles)
-    .filter(([role]) => role !== 'CUSTOMER')
+    .filter(([role]) => (gmailOnly ? role !== 'OWNER' : role !== 'CUSTOMER'))
     .map(([value, label]) => ({ value, label }));
   function createStaff() {
     setModal(
@@ -220,18 +226,30 @@ export function Settings() {
         fields={[
           { key: 'username', label: 'Tên đăng nhập' },
           { key: 'displayName', label: 'Họ tên nhân viên' },
-          { key: 'password', label: 'Mật khẩu', type: 'password', minLength: 8, maxLength: 72, pattern: passwordPattern, help: passwordHint },
+          {
+            key: 'password',
+            label: 'Mật khẩu',
+            type: 'password',
+            minLength: 8,
+            maxLength: 72,
+            pattern: passwordPattern,
+            help: passwordHint,
+          },
           { key: 'role', label: 'Vai trò', options: staffRoles },
         ]}
         onSubmit={async (v) => (await cmd.run('/accounts', v, 'Đã tạo tài khoản nhân viên.')).ok}
       />,
     );
   }
-  function changeRole(a: User) {
+  function changeRole(a: User & { gmail?: string }) {
     setModal(
       <FormDialog
-        title={`Đổi vai trò: ${a.username}`}
-        description="Quyền mới áp dụng từ yêu cầu tiếp theo, kể cả phiên đang đăng nhập. Các quy tắc tách người lập/người duyệt vẫn được giữ."
+        title={`Đổi vai trò: ${a.gmail ?? a.username}`}
+        description={
+          gmailOnly
+            ? 'Chủ cửa hàng cần xác minh OTP trong 5 phút gần nhất. Sau khi lưu, người được cấp quyền cần đăng nhập lại.'
+            : 'Quyền mới áp dụng từ yêu cầu tiếp theo.'
+        }
         submitLabel="Lưu vai trò"
         onClose={() => setModal(null)}
         fields={[
@@ -250,14 +268,14 @@ export function Settings() {
       />,
     );
   }
-  function toggle(a: User) {
+  function toggle(a: User & { gmail?: string }) {
     setModal(
       <ConfirmDialog
         title={a.enabled ? 'Khóa tài khoản này?' : 'Mở lại tài khoản?'}
         description={
           a.enabled
-            ? `Tài khoản ${a.username} sẽ bị từ chối ở yêu cầu tiếp theo, kể cả đang có phiên đăng nhập.`
-            : `Tài khoản ${a.username} có thể đăng nhập và sử dụng quyền của vai trò hiện tại.`
+            ? `Tài khoản ${a.gmail ?? a.username} sẽ bị từ chối ở yêu cầu tiếp theo, kể cả đang có phiên đăng nhập.`
+            : `Tài khoản ${a.gmail ?? a.username} có thể đăng nhập và sử dụng quyền của vai trò hiện tại.`
         }
         onClose={() => setModal(null)}
         onConfirm={async () =>
@@ -278,12 +296,19 @@ export function Settings() {
       <PageHeader
         eyebrow="HỆ THỐNG"
         title="Tài khoản & chính sách"
-        description="Tạo tài khoản nhân viên, cấp vai trò và quản lý trạng thái truy cập."
+        description={
+          gmailOnly
+            ? 'Tìm Gmail đã đăng ký để cấp vai trò và quản lý trạng thái truy cập.'
+            : 'Tạo tài khoản nhân viên, cấp vai trò và quản lý trạng thái truy cập.'
+        }
         action={
-          <Button onClick={createStaff}>
-            <Plus size={16} />
-            Tạo nhân viên
-          </Button>
+          options.data &&
+          !gmailOnly && (
+            <Button onClick={createStaff}>
+              <Plus size={16} />
+              Tạo nhân viên
+            </Button>
+          )
         }
       />
       <Panel>
@@ -291,17 +316,29 @@ export function Settings() {
           <h2>Tài khoản người dùng</h2>
           <LockKeyhole size={18} />
         </div>
-        <QueryState loading={q.loading} error={q.error}>
+        {gmailOnly && (
+          <label className="field">
+            <span>Tìm theo Gmail hoặc họ tên</span>
+            <input value={search} onChange={(e) => setSearch(e.target.value)} type="search" />
+          </label>
+        )}
+        <QueryState loading={q.loading || options.loading} error={q.error || options.error}>
           <Table
-            headers={['Người dùng', 'Đăng nhập', 'Vai trò', 'Trạng thái', '']}
-            empty={!q.data?.length}
+            headers={[
+              'Người dùng',
+              gmailOnly ? 'Gmail đã xác minh' : 'Đăng nhập',
+              'Vai trò',
+              'Trạng thái',
+              '',
+            ]}
+            empty={!accounts?.length}
           >
-            {q.data?.map((a) => (
+            {accounts?.map((a) => (
               <tr key={a.id}>
                 <td>
                   <strong>{a.displayName}</strong>
                 </td>
-                <td className="mono">{a.username}</td>
+                <td className="mono">{a.gmail ?? a.username}</td>
                 <td>{roles[a.role]}</td>
                 <td>
                   <span className={`badge ${a.enabled ? 'status-ready' : 'status-cancelled'}`}>
@@ -310,14 +347,15 @@ export function Settings() {
                   </span>
                 </td>
                 <td>
-                  {a.id !== user?.id && a.role !== 'CUSTOMER' && (
-                    <Button className="secondary small" onClick={() => changeRole(a)}>
-                      Đổi vai trò
-                    </Button>
-                  )}
+                  {a.id !== user?.id &&
+                    (gmailOnly ? a.enabled && a.role !== 'OWNER' : a.role !== 'CUSTOMER') && (
+                      <Button className="secondary small" onClick={() => changeRole(a)}>
+                        Đổi vai trò
+                      </Button>
+                    )}
                   <Button
                     className="secondary small"
-                    disabled={a.id === user?.id}
+                    disabled={a.id === user?.id || (gmailOnly && a.role === 'OWNER')}
                     onClick={() => toggle(a)}
                   >
                     {a.enabled ? 'Khóa' : 'Mở lại'}

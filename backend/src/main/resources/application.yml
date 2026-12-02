@@ -54,6 +54,8 @@ logging:
     root: INFO
     org.springframework: INFO
 app:
+  identity:
+    gmail-only: ${GMAIL_ONLY_MODE:false}
   turnstile:
     enabled: ${TURNSTILE_ENABLED:false}
     site-key: ${TURNSTILE_SITE_KEY:}

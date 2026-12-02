@@ -2,6 +2,7 @@ services:
   backend:
     environment:
       GMAIL_LOGIN_ENABLED: "true"
+      GMAIL_ONLY_MODE: "true"
       APP_GMAIL_SMTP_ENABLED: "true"
       SPRING_MAIL_HOST: smtp.gmail.com
       SPRING_MAIL_PORT: "587"

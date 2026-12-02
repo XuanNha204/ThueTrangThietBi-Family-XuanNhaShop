@@ -78,9 +78,22 @@ public class JdbcIdentityRepository implements IdentityRepository {
     public void addCustomer(Customer c){s.update("insert into customer(id,name,phone,email,address) values(:id,:name,:phone,:email,:address)",p("id",c.id(),"name",c.name(),"phone",c.phone(),"email",c.email(),"address",c.address()));}
     public void addAccount(UserAccount a,String hash){s.update("insert into user_account(id,username,password_hash,display_name,role,customer_id,enabled) values(:id,:username,:hash,:display,:role,:customer,:enabled)",p("id",a.id(),"username",a.username(),"hash",hash,"display",a.displayName(),"role",a.role(),"customer",a.customerId(),"enabled",a.enabled()));}
     public List<UserAccount> accounts(){return s.rows("select * from user_account order by username",Map.of()).stream().map(this::account).toList();}
-    public void enable(UUID id,boolean enabled){s.update("update user_account set enabled=:enabled where id=:id",p("id",id,"enabled",enabled));}
+    public List<LoginIdentity> accountIdentities(){
+        return s.rows("select * from user_account order by coalesce(login_gmail,username)",Map.of()).stream()
+            .map(this::loginIdentity).toList();
+    }
+    public void enable(UUID id,boolean enabled,boolean revokeSessions){
+        s.update("""
+            update user_account set enabled=:enabled, credential_version=credential_version+:increment
+            where id=:id and enabled<>:enabled
+            """,p("id",id,"enabled",enabled,"increment",revokeSessions?1:0));
+    }
     public void lockAccountAdministration(){s.rows("select pg_advisory_xact_lock(hashtextextended('account-administration',0))",Map.of());}
-    public void changeRole(UUID id,String role){s.update("update user_account set role=:r where id=:id",p("id",id,"r",role));}
+    public void changeRole(UUID id,String role,boolean revokeSessions){
+        s.update("""
+            update user_account set role=:r, credential_version=credential_version+:increment where id=:id
+            """,p("id",id,"r",role,"increment",revokeSessions?1:0));
+    }
     public vn.xuannhashop.business.identity.application.IdentityApplication.Profile profile(UUID id){var r=s.one("select * from customer where id=:id",p("id",id));return r==null?null:new vn.xuannhashop.business.identity.application.IdentityApplication.Profile((String)r.get("name"),(String)r.get("phone"),(String)r.get("email"),(String)r.get("address"),((Number)r.get("version")).longValue());}
     public boolean updateProfile(UUID id,vn.xuannhashop.business.identity.application.IdentityApplication.Profile input){
         int n=s.update("update customer set name=:n,phone=:p,email=:e,address=:a,version=version+1 where id=:id and version=:v",p("id",id,"n",input.name(),"p",input.phone(),"e",input.email(),"a",input.address(),"v",input.version()));

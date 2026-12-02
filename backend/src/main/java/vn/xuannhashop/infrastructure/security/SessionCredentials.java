@@ -17,6 +17,12 @@ final class SessionCredentials implements SessionVersion {
         return session != null && session.getAttribute(KEY) instanceof Long version ? version : 0L;
     }
 
+    boolean matches(HttpServletRequest request, long version, boolean requireStoredVersion) {
+        if (!requireStoredVersion) return current(request) == version;
+        var session = request.getSession(false);
+        return session != null && session.getAttribute(KEY) instanceof Long stored && stored == version;
+    }
+
     @Override
     public void save(HttpServletRequest request, long version) {
         request.getSession().setAttribute(KEY, version);

@@ -1,5 +1,6 @@
 package vn.xuannhashop.presentation.api;
 
+import java.time.Instant;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
@@ -12,9 +13,11 @@ import org.springframework.security.web.csrf.CsrfTokenRepository;
 import org.springframework.stereotype.Component;
 import vn.xuannhashop.business.identity.application.IdentityApplication;
 import vn.xuannhashop.business.identity.domain.UserAccount;
+import vn.xuannhashop.business.shared.DomainException;
 
 @Component
 class LoginSessions {
+    private static final String OTP_VERIFIED_AT = LoginSessions.class.getName() + ".otpVerifiedAt";
     private final SecurityContextRepository contexts;
     private final SessionAuthenticationStrategy strategy;
     private final CsrfTokenRepository csrf;
@@ -36,6 +39,7 @@ class LoginSessions {
 
     private void start(Authentication authentication, long credentialVersion, HttpServletRequest request, HttpServletResponse response) {
         strategy.onAuthentication(authentication, request, response);
+        request.getSession().removeAttribute(OTP_VERIFIED_AT);
         versions.save(request, credentialVersion);
         save(authentication, request, response);
     }
@@ -62,8 +66,21 @@ class LoginSessions {
         if (session != null) session.invalidate();
     }
 
+    void markOtp(HttpServletRequest request) {
+        request.getSession().setAttribute(OTP_VERIFIED_AT, Instant.now());
+    }
+
+    void requireRecentOtp(HttpServletRequest request) {
+        if (!identity.gmailOnly()) return;
+        var session = request.getSession(false);
+        if (session == null || !(session.getAttribute(OTP_VERIFIED_AT) instanceof Instant verified)
+                || !verified.isAfter(Instant.now().minusSeconds(300))) {
+            throw new DomainException(403, "Hãy đăng nhập lại và xác minh OTP trước khi thay đổi quyền hoặc trạng thái tài khoản.");
+        }
+    }
+
     void beginPending(HttpServletRequest request, HttpServletResponse response) {
-        request.getSession();
+        request.getSession().removeAttribute(OTP_VERIFIED_AT);
         request.changeSessionId();
         save(null, request, response);
     }

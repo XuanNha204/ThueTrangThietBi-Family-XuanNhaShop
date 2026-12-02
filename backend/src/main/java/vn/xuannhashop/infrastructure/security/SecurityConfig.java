@@ -4,6 +4,7 @@ import java.io.IOException;
 import jakarta.servlet.*;
 import jakarta.servlet.http.*;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.*;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -21,6 +22,8 @@ import org.springframework.security.web.csrf.*;
 import org.springframework.security.web.authentication.session.ChangeSessionIdAuthenticationStrategy;
 import org.springframework.security.web.authentication.session.SessionAuthenticationStrategy;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import vn.xuannhashop.business.identity.application.*;
 import vn.xuannhashop.business.identity.domain.UserAccount;
 import vn.xuannhashop.business.shared.DomainException;
@@ -33,8 +36,30 @@ public class SecurityConfig {
     @Bean SecurityContextRepository contexts(){return new HttpSessionSecurityContextRepository();}
     @Bean SessionAuthenticationStrategy sessionStrategy(){return new ChangeSessionIdAuthenticationStrategy();}
     @Bean CsrfTokenRepository csrfTokens(){return new HttpSessionCsrfTokenRepository();}
-    @Bean ActorContext actorContext(IdentityRepository r){return ()->{var auth=SecurityContextHolder.getContext().getAuthentication();if(auth==null||!auth.isAuthenticated()||auth.getName().equals("anonymousUser"))throw new DomainException(401,"Vui lòng đăng nhập.");var c=r.find(auth.getName());if(c==null||!c.account().enabled())throw new DomainException(401,"Phiên đăng nhập không còn hiệu lực.");return new vn.xuannhashop.business.shared.security.ActorSnapshot(c.account().id(),c.account().username(),c.account().displayName(),c.account().role(),c.account().customerId(),c.account().enabled());};}
+    @Bean ActorContext actorContext(IdentityRepository r, SessionCredentials sessions,
+                                    @Value("${app.identity.gmail-only:false}") boolean gmailOnly) {
+        return () -> {
+            var auth=SecurityContextHolder.getContext().getAuthentication();
+            if (auth==null || !auth.isAuthenticated() || auth.getName().equals("anonymousUser")) {
+                throw new DomainException(401,"Vui lòng đăng nhập.");
+            }
+            var identity=r.loginIdentity(auth.getName());
+            if (identity==null || !identity.account().enabled()) {
+                throw new DomainException(401,"Phiên đăng nhập không còn hiệu lực.");
+            }
+            var account=identity.account();
+            if (gmailOnly && (identity.gmail()==null
+                    || !(RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attributes)
+                    || !sessions.matches(attributes.getRequest(),identity.credentialVersion(),true)
+                    || auth.getAuthorities().stream().noneMatch(a -> a.getAuthority().equals("ROLE_"+account.role())))) {
+                throw new DomainException(401,"Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.");
+            }
+            return new vn.xuannhashop.business.shared.security.ActorSnapshot(account.id(),account.username(),
+                account.displayName(),account.role(),account.customerId(),account.enabled());
+        };
+    }
     @Bean SecurityFilterChain chain(HttpSecurity http,SecurityContextRepository contexts,CsrfTokenRepository csrf,IdentityRepository identities,org.springframework.core.env.Environment env,vn.xuannhashop.infrastructure.persistence.Sql sql,SessionCredentials sessionCredentials,ObjectProvider<GoogleOAuthConfiguration.GoogleOAuthLogin> googleLogin)throws Exception{
+        boolean gmailOnly=env.getProperty("app.identity.gmail-only",Boolean.class,false);
         http.securityContext(c->c.securityContextRepository(contexts))
             .csrf(c->c.csrfTokenRepository(csrf).ignoringRequestMatchers(req->req.getMethod().equals("POST")&&req.getRequestURI().equals(req.getContextPath()+vn.xuannhashop.business.finance.application.SePayWebhookApplication.PATH)))
             .authorizeHttpRequests(a->a.requestMatchers(HttpMethod.POST,vn.xuannhashop.business.finance.application.SePayWebhookApplication.PATH).permitAll().requestMatchers("/api/auth/csrf","/api/auth/login","/api/auth/register","/api/catalog/**","/actuator/health","/actuator/health/**").permitAll()
@@ -49,9 +74,9 @@ public class SecurityConfig {
                 protected void doFilterInternal(HttpServletRequest req,HttpServletResponse res,FilterChain chain)throws ServletException,IOException{
                     var a=SecurityContextHolder.getContext().getAuthentication();
                     if(a!=null&&a.isAuthenticated()&&!a.getName().equals("anonymousUser")){
-                        var c=identities.find(a.getName());
-                        if(c==null||!c.account().enabled()){SecurityContextHolder.clearContext();var session=req.getSession(false);if(session!=null)session.invalidate();json(res,401,"Tài khoản đã bị khóa.");return;}
-                        if(c.credentialVersion()!=sessionCredentials.current(req)){
+                        var c=identities.loginIdentity(a.getName());
+                        if(c==null||!c.account().enabled()||(gmailOnly&&c.gmail()==null)){SecurityContextHolder.clearContext();var session=req.getSession(false);if(session!=null)session.invalidate();json(res,401,"Tài khoản đã bị khóa.");return;}
+                        if(!sessionCredentials.matches(req,c.credentialVersion(),gmailOnly)){
                             SecurityContextHolder.clearContext();
                             var session=req.getSession(false);
                             if(session!=null)session.invalidate();

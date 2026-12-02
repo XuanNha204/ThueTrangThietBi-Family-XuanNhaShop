@@ -47,6 +47,7 @@ class GmailLoginFlow {
         var recognized = account.account();
         Instant deadline = Instant.now().plusSeconds(900);
         if (account.gmail() == null) {
+            if (identity.gmailOnly()) throw DomainException.bad("Tài khoản cần có Gmail đã xác minh.");
             return begin(new Pending(UUID.randomUUID(), Action.ENROLL, recognized.id(), null, null, null, deadline, null,
                 account.credentialVersion()), req, res);
         }
@@ -67,7 +68,7 @@ class GmailLoginFlow {
     Status google(IdentityApplication.GoogleProfile profile, UserAccount account, Contact contact,
                   HttpServletRequest req, HttpServletResponse res) {
         String gmail = GmailAddress.required(profile.email());
-        Long version = account == null ? null : identity.customerCredentialVersion(account.id());
+        Long version = account == null ? null : identity.loginCredentialVersion(account.id());
         return begin(new Pending(UUID.randomUUID(), Action.GOOGLE, account == null ? null : account.id(), gmail,
             contact, profile, Instant.now().plusSeconds(900), null, version), req, res);
     }
@@ -81,6 +82,7 @@ class GmailLoginFlow {
 
     @PostMapping("/enroll")
     Status enroll(@RequestBody @Valid Enrollment input, HttpServletRequest req) {
+        if (identity.gmailOnly()) throw DomainException.bad("Đăng nhập bằng tài khoản cũ đã ngừng hỗ trợ.");
         Pending pending = required(req);
         if (pending.action() != Action.ENROLL || pending.gmail() != null) {
             throw DomainException.bad("Hãy đăng nhập lại bằng tài khoản cũ để xác minh Gmail.");
@@ -103,9 +105,9 @@ class GmailLoginFlow {
         Pending pending = required(req);
         if (pending.issuedAt() == null) throw DomainException.bad("Hãy yêu cầu gửi mã trước.");
         Long version = pending.credentialVersion();
-        if (version != null && version != identity.customerCredentialVersion(pending.account())) {
+        if (version != null && version != identity.loginCredentialVersion(pending.account())) {
             cancel(req);
-            throw DomainException.bad("Mật khẩu đã thay đổi. Hãy đăng nhập lại.");
+            throw DomainException.bad("Thông tin đăng nhập hoặc quyền đã thay đổi. Hãy đăng nhập lại.");
         }
         codes.verify(pending.id(), input.code());
         cancel(req);
@@ -124,6 +126,7 @@ class GmailLoginFlow {
         };
         if (version == null) sessions.start(account, req, res);
         else sessions.start(account, version, req, res);
+        sessions.markOtp(req);
         return account;
     }
 

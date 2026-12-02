@@ -3,6 +3,7 @@ import java.math.BigDecimal;
 import java.time.*;
 import java.util.*;
 import java.nio.charset.StandardCharsets;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
@@ -19,7 +20,8 @@ import vn.xuannhashop.business.shared.audit.ActivityService;
 @RequestMapping("/api")
 public class OperationsController {
     private final IdentityApplication identity;private final EquipmentApplication equipment;private final DeliveryApplication delivery;private final MaintenanceApplication maintenance;private final FinanceApplication finance;private final PayrollApplication payroll;private final SupportApplication support;private final ReportingApplication reports;private final ActivityService audit;
-    public OperationsController(IdentityApplication i,EquipmentApplication e,DeliveryApplication d,MaintenanceApplication m,FinanceApplication f,PayrollApplication p,SupportApplication s,ReportingApplication r,ActivityService a){identity=i;equipment=e;delivery=d;maintenance=m;finance=f;payroll=p;support=s;reports=r;audit=a;}
+    private final LoginSessions sessions;
+    public OperationsController(IdentityApplication i,EquipmentApplication e,DeliveryApplication d,MaintenanceApplication m,FinanceApplication f,PayrollApplication p,SupportApplication s,ReportingApplication r,ActivityService a,LoginSessions sessions){identity=i;equipment=e;delivery=d;maintenance=m;finance=f;payroll=p;support=s;reports=r;audit=a;this.sessions=sessions;}
     record CustomerInput(String name,String phone,String address) {}record AssetInput(UUID typeId,String code,UUID warehouseId) {}record Enabled(boolean enabled) {}
     record HandoverInput(List<UUID> items,String acceptedBy,String condition,String note) {}
     record Fault(String fault) {}
@@ -29,7 +31,10 @@ public class OperationsController {
     @GetMapping("/customers") Object customers(){return identity.customers();}
     @PostMapping("/customers") Object customer(@RequestBody CustomerInput c){return Map.of("id",identity.createCustomer(c.name(),c.phone(),c.address()));}
     @GetMapping("/accounts") Object accounts(){return identity.accounts();}
-    @PatchMapping("/accounts/{id}") void account(@PathVariable UUID id,@RequestBody Enabled enabled){identity.enable(id,enabled.enabled());}
+    @PatchMapping("/accounts/{id}") void account(@PathVariable UUID id,@RequestBody Enabled enabled,HttpServletRequest req){
+        sessions.requireRecentOtp(req);
+        identity.enable(id,enabled.enabled());
+    }
     @PostMapping("/equipment-types") Object createType(@RequestBody EquipmentApplication.NewType c,@RequestHeader("Idempotency-Key")String key){return Map.of("id",equipment.createType(c,key));}
     @GetMapping("/equipment") Object equipment(){return equipment.assets();}
     @GetMapping("/warehouses") Object warehouses(){return equipment.warehouses();}

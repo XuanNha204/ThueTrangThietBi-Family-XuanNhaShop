@@ -1,6 +1,7 @@
 package vn.xuannhashop.business.identity.application;
 import vn.xuannhashop.business.shared.security.ActorContext;
 import java.util.*;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import vn.xuannhashop.business.identity.domain.*;
@@ -9,7 +10,12 @@ import vn.xuannhashop.business.shared.audit.ActivityService;
 @Service
 public class IdentityService implements IdentityApplication {
     private final IdentityRepository repository;private final ActorContext actor;private final ActivityService audit;
-    public IdentityService(IdentityRepository r,ActorContext a,ActivityService audit){repository=r;actor=a;this.audit=audit;}
+    private final boolean gmailOnly;
+    public IdentityService(IdentityRepository r,ActorContext a,ActivityService audit,
+                           @Value("${app.identity.gmail-only:false}") boolean gmailOnly){
+        repository=r;actor=a;this.audit=audit;this.gmailOnly=gmailOnly;
+    }
+    @Override public boolean gmailOnly(){return gmailOnly;}
     public UserAccount me(){var a=actor.current();return new UserAccount(a.id(),a.username(),a.displayName(),a.role(),a.customerId(),a.enabled());}
     public List<Customer> customers(){actor.require("OWNER","MANAGER","ACCOUNTANT","INVENTORY","DELIVERY");return repository.customers();}
     public Customer customer(UUID id){var c=repository.customer(id);if(c==null)throw DomainException.missing();return c;}
@@ -23,7 +29,7 @@ public class IdentityService implements IdentityApplication {
     @Override
     public LoginIdentity loginIdentity(String username) {
         var result = repository.loginIdentity(username);
-        if (result == null || !result.account().enabled()) throw new DomainException(401, "Tài khoản không thể đăng nhập.");
+        if (result == null || !result.account().enabled() || (gmailOnly && result.gmail() == null)) throw new DomainException(401, "Tài khoản không thể đăng nhập.");
         return result;
     }
 
@@ -58,6 +64,7 @@ public class IdentityService implements IdentityApplication {
     @Override
     @Transactional
     public UserAccount enrollGmail(UUID accountId, String input) {
+        if (gmailOnly) throw DomainException.bad("Đăng nhập bằng tài khoản cũ đã ngừng hỗ trợ.");
         String gmail = GmailAddress.required(input);
         repository.lockGmail(gmail);
         var current = activeCustomer(accountId);
@@ -72,14 +79,23 @@ public class IdentityService implements IdentityApplication {
 
     @Override
     public UserAccount gmailLogin(UUID accountId, String gmail) {
-        var current = activeCustomer(accountId);
+        var current = otpIdentity(accountId);
         if (!gmail.equals(current.gmail())) throw new DomainException(401, "Tài khoản đã thay đổi. Hãy đăng nhập lại.");
         return current.account();
     }
 
     @Override
-    public long customerCredentialVersion(UUID accountId) {
-        return activeCustomer(accountId).credentialVersion();
+    public long loginCredentialVersion(UUID accountId) {
+        return otpIdentity(accountId).credentialVersion();
+    }
+
+    private LoginIdentity otpIdentity(UUID accountId) {
+        if (!gmailOnly) return activeCustomer(accountId);
+        var current = repository.loginIdentity(accountId);
+        if (current == null || !current.account().enabled() || current.gmail() == null) {
+            throw new DomainException(401, "Tài khoản không thể đăng nhập.");
+        }
+        return current;
     }
 
     private LoginIdentity activeCustomer(UUID accountId) {
@@ -94,7 +110,9 @@ public class IdentityService implements IdentityApplication {
     @Override
     public UserAccount googleAccount(String subject) {
         UserAccount account = repository.findByGoogleSubject(Checks.text(subject, 255, "Danh tính Google"));
-        requireGoogleCustomer(account);
+        if (gmailOnly) {
+            if (account != null) otpIdentity(account.id());
+        } else requireGoogleCustomer(account);
         return account;
     }
 
@@ -110,9 +128,13 @@ public class IdentityService implements IdentityApplication {
         UserAccount linked = googleAccount(profile.subject());
         var credentials = repository.findByLoginGmail(gmail);
         UserAccount gmailOwner = credentials == null ? null : credentials.account();
-        requireGoogleCustomer(gmailOwner);
+        if (gmailOnly && gmailOwner != null && !"CUSTOMER".equals(gmailOwner.role())) {
+            if (linked == null || !linked.id().equals(gmailOwner.id())) {
+                throw new DomainException(403, "Tài khoản nhân sự cần dùng phương thức đăng nhập đã thiết lập.");
+            }
+        } else requireGoogleCustomer(gmailOwner);
         if (linked != null) {
-            var identity = activeCustomer(linked.id());
+            var identity = otpIdentity(linked.id());
             if ((identity.gmail() != null && !gmail.equals(identity.gmail()))
                     || (gmailOwner != null && !linked.id().equals(gmailOwner.id()))) {
                 throw DomainException.conflict("Gmail này không khớp với tài khoản Google đã liên kết.");
@@ -140,14 +162,14 @@ public class IdentityService implements IdentityApplication {
             if (contact == null) throw DomainException.conflict("Hãy bổ sung hồ sơ để đăng ký bằng Google.");
             account = createGmailAccount(gmail, null, validated(contact.name(), contact.phone(), contact.address()));
             audit.system("GOOGLE_CUSTOMER_REGISTERED", account.id(), "Tạo tài khoản sau xác thực Google và mã Gmail.");
-        } else if (activeCustomer(account.id()).gmail() == null && !repository.assignGmail(account.id(), gmail)) {
+        } else if (otpIdentity(account.id()).gmail() == null && !repository.assignGmail(account.id(), gmail)) {
             throw DomainException.conflict("Không thể liên kết Gmail. Hãy đăng nhập bằng Google lại.");
         }
         if (repository.googleSubjectOf(account.id()) == null) {
             repository.bindGoogleSubject(subject, account.id());
             audit.system("GOOGLE_CUSTOMER_LINKED", account.id(), "Liên kết Google sau khi xác minh mã Gmail.");
         }
-        return activeCustomer(account.id()).account();
+        return otpIdentity(account.id()).account();
     }
 
     @Override
@@ -174,8 +196,31 @@ public class IdentityService implements IdentityApplication {
         Checks.text(phone,20,"Điện thoại");if(!phone.matches("\\+?[0-9]{8,15}"))throw DomainException.bad("Số điện thoại gồm 8–15 chữ số.");
         return new Customer(UUID.randomUUID(),Checks.text(name,120,"Họ tên"),phone,null,Checks.text(address,400,"Địa chỉ"));
     }
-    public List<UserAccount> accounts(){actor.require("OWNER");return repository.accounts();}
-    @Transactional public void enable(UUID id,boolean enabled){actor.require("OWNER");if(actor.current().id().equals(id))throw DomainException.bad("Không khóa tài khoản đang sử dụng.");repository.lockAccountAdministration();var target=repository.accounts().stream().filter(a->a.id().equals(id)).findFirst().orElseThrow(DomainException::missing);if(!enabled&&target.role().equals("OWNER")&&target.enabled()&&repository.accounts().stream().filter(a->a.enabled()&&a.role().equals("OWNER")).count()<=1)throw DomainException.conflict("Phải giữ ít nhất một chủ cửa hàng hoạt động.");repository.enable(id,enabled);audit.record("ACCOUNT_STATUS",id,"enabled="+enabled);}
+    public List<ManagedAccount> accounts(){
+        actor.require("OWNER");
+        return repository.accountIdentities().stream().filter(i -> !gmailOnly || i.gmail()!=null).map(i -> {
+            var a=i.account();
+            return new ManagedAccount(a.id(),a.username(),a.displayName(),a.role(),a.customerId(),a.enabled(),i.gmail());
+        }).toList();
+    }
+    @Transactional public void enable(UUID id, boolean enabled) {
+        actor.require("OWNER");
+        if (actor.current().id().equals(id)) throw DomainException.bad("Không đổi trạng thái tài khoản đang sử dụng.");
+        repository.lockAccountAdministration();
+        var identity = repository.loginIdentity(id);
+        if (identity == null) throw DomainException.missing();
+        var target = identity.account();
+        if (gmailOnly && (identity.gmail() == null || "OWNER".equals(target.role()))) {
+            throw DomainException.bad("Không thể đổi trạng thái tài khoản này.");
+        }
+        if (!enabled && target.role().equals("OWNER") && target.enabled() && repository.accounts().stream()
+                .filter(a -> a.enabled() && a.role().equals("OWNER")).count() <= 1) {
+            throw DomainException.conflict("Phải giữ ít nhất một chủ cửa hàng hoạt động.");
+        }
+        if (target.enabled() == enabled) return;
+        repository.enable(id, enabled, gmailOnly);
+        audit.record("ACCOUNT_STATUS", id, "enabled="+enabled);
+    }
     public Profile profile(){actor.require("CUSTOMER");var p=repository.profile(actor.current().customerId());if(p==null)throw DomainException.missing();return p;}
     @Transactional public void updateProfile(Profile input){
         actor.require("CUSTOMER");if(input==null)throw DomainException.bad("Thông tin liên hệ không hợp lệ.");

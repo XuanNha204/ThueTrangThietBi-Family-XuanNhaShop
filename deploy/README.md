@@ -38,6 +38,13 @@ Create a Managed widget for the public hostname. Set `TURNSTILE_SITE_KEY` in `de
 
 The site key is served via `/api/auth/options`. With the overlay active, password sign-in, account registration, and password reset code requests require a valid Turnstile token for the configured hostname and form action. Test these forms with the production hostname after deployment.
 
+### Verified Gmail and staff roles
+
+The Gmail Compose overlay requires verified Gmail plus OTP for production sign-in, including staff and owner. Google sign-in for a privileged account requires an existing Google link and Gmail OTP. Provision the first owner operationally after the account has verified Gmail and has a usable sign-in method. Take a database backup before retiring legacy accounts. Preserve their account rows for historical references.
+
+Staff register as customers. The owner locates their verified Gmail in account settings and assigns a staff role with a reason. Role and account status changes require owner OTP verification within the last five minutes. Changes invalidate the affected account's old sessions. The owner role is managed operationally, and Gmail-only self-service password recovery is reserved for customer accounts.
+
+
 ## Operations
 
 Only web ports are public. DB and backend stay on private Docker networks. Use a dedicated SePay HMAC secret in `deploy/secrets/sepay_secret`; enable webhook only after configuring the receiving bank and verifying a real transaction. URL: `https://mywebapp.id.vn/api/integrations/sepay/webhook`.

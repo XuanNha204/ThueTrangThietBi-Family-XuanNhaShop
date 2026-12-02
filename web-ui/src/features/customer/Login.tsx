@@ -29,12 +29,16 @@ export function Login() {
   const { setUser } = useApp();
   const navigate = useNavigate(),
     location = useLocation();
-  const options = useQuery<{ gmail: boolean; google: boolean; turnstileSiteKey?: string }>(
-    '/auth/options',
-  );
+  const options = useQuery<{
+    gmail: boolean;
+    google: boolean;
+    turnstileSiteKey?: string;
+    gmailOnly?: boolean;
+  }>('/auth/options');
   const siteKey = options.data?.turnstileSiteKey;
   const challenge = useTurnstile(siteKey);
   const gmailEnabled = options.data?.gmail === true;
+  const gmailOnly = options.data?.gmailOnly === true;
   const view = new URLSearchParams(location.search);
   const recovering = gmailEnabled && view.get('reset') === '1';
   const notice = (location.state as { notice?: string } | null)?.notice;
@@ -55,7 +59,7 @@ export function Login() {
     [show, setShow] = useState(false),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false);
-  const gmailField = gmailEnabled && (mode === 'register' || !legacy);
+  const gmailField = gmailEnabled && (gmailOnly || mode === 'register' || !legacy);
 
   function finishLogin(u: User) {
     clearCsrf();
@@ -291,7 +295,7 @@ export function Login() {
                     </small>
                   )}
                 </label>
-                {mode === 'login' && gmailEnabled && !legacy && (
+                {mode === 'login' && gmailEnabled && (gmailOnly || !legacy) && (
                   <Link to={passwordResetPath} className="text-link">
                     Quên mật khẩu?
                   </Link>
@@ -324,7 +328,7 @@ export function Login() {
                   busy={busy}
                 />
               )}
-              {mode === 'login' && gmailEnabled && (
+              {mode === 'login' && gmailEnabled && !gmailOnly && (
                 <div className="login-switch">
                   <button
                     type="button"
@@ -356,7 +360,7 @@ export function Login() {
                   {mode === 'login' ? 'Đăng ký' : 'Đăng nhập'}
                 </button>
               </div>
-              {import.meta.env.DEV && mode === 'login' && (
+              {import.meta.env.DEV && !gmailOnly && mode === 'login' && (
                 <details className="demo-accounts">
                   <summary>Tài khoản dùng thử tại máy này</summary>
                   <p>Dữ liệu minh họa, không phải giao dịch thực tế.</p>

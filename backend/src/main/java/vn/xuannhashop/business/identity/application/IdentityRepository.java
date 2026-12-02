@@ -19,9 +19,10 @@ public interface IdentityRepository {
     void addCustomer(Customer c);
     void addAccount(UserAccount a,String passwordHash);
     List<UserAccount> accounts();
-    void enable(UUID id,boolean enabled);
+    List<IdentityApplication.LoginIdentity> accountIdentities();
+    void enable(UUID id,boolean enabled,boolean revokeSessions);
     void lockAccountAdministration();
-    void changeRole(UUID id,String role);
+    void changeRole(UUID id,String role,boolean revokeSessions);
     IdentityApplication.Profile profile(UUID customer);
     boolean updateProfile(UUID customer,IdentityApplication.Profile profile);
 }
